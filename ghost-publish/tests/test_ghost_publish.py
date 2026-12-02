@@ -13,6 +13,7 @@ from prepare_post import (  # noqa: E402
     ghst_flags,
     parse_front_matter,
     payload_for,
+    slug_route,
     split_front_matter,
     strip_scaffolding,
 )
@@ -90,16 +91,16 @@ def test_status_is_not_translated_into_a_flag():
     assert "--status" not in ghst_flags(meta)
 
 
-def test_slug_is_not_rendered_as_a_flag_on_a_post():
-    """ghst 0.16.6 `post create` has no --slug option and rejects it with
-    `error: unknown option '--slug'`. Emitting it handed the caller a command
-    that cannot run, and nothing here covered it -- which is the same failure
-    this skill exists to catch, one level up: the tests asserted what was
-    expected and never asked what was absent."""
+def test_slug_is_rendered_as_a_flag_on_a_post():
+    """ghst 0.16.6 to 0.19.1 `post create` rejected --slug with `error: unknown
+    option '--slug'`, so this test used to assert the flag was ABSENT. 0.21.0
+    added it (TryGhost/ghst#389), verified 2026-12-02 on a throwaway draft, so
+    the assertion flips. The payload route is kept for older builds."""
     meta = parse_front_matter(split_front_matter(FRONT_MATTER)[0])
     assert meta["slug"] == "measuring-register"
-    assert "--slug" not in ghst_flags(meta)
-    assert "--slug" not in ghst_flags(meta, "post")
+    for flags in (ghst_flags(meta), ghst_flags(meta, "post")):
+        assert "--slug" in flags
+        assert flags[flags.index("--slug") + 1] == "measuring-register"
 
 
 def test_slug_is_rendered_as_a_flag_on_a_page():
@@ -111,8 +112,53 @@ def test_slug_is_rendered_as_a_flag_on_a_page():
     assert flags[flags.index("--slug") + 1] == "measuring-register"
 
 
+def test_slug_route_follows_the_installed_ghst():
+    """`post create --slug` arrived in 0.21.0. An older build gets the payload
+    route; a page takes --slug on every build; an unreadable version is said
+    to be unknown rather than guessed."""
+    assert slug_route("post", (0, 21, 0)) == "flag"
+    assert slug_route("post", (0, 22, 3)) == "flag"
+    assert slug_route("post", (0, 19, 1)) == "payload"
+    assert slug_route("post", None) == "unknown"
+    assert slug_route("page", (0, 16, 6)) == "flag"
+
+
+def test_slug_is_left_out_of_the_flags_on_an_older_ghst():
+    meta = parse_front_matter(split_front_matter(FRONT_MATTER)[0])
+    flags = ghst_flags(meta, "post", route="payload")
+    assert "--slug" not in flags
+    assert "--title" in flags
+
+
+def _run_prepare(tmp_path, *extra):
+    import subprocess
+    src = tmp_path / "post.md"
+    src.write_text(FRONT_MATTER, encoding="utf-8")
+    out = tmp_path / "body.md"
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "prepare_post.py"), str(src), "--out", str(out), *extra],
+        capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout, tmp_path / "body.payload.json"
+
+
+def test_older_ghst_gets_a_payload_written_and_no_slug_flag(tmp_path):
+    stdout, payload = _run_prepare(tmp_path, "--ghst-version", "0.19.1")
+    assert payload.exists()
+    assert json.loads(payload.read_text())["slug"] == "measuring-register"
+    assert "--slug" not in stdout.split("ghst flags")[1].split("note:")[0]
+    assert "--from-json" in stdout
+
+
+def test_current_ghst_gets_the_slug_flag_and_no_payload(tmp_path):
+    stdout, payload = _run_prepare(tmp_path, "--ghst-version", "0.21.0")
+    assert not payload.exists()
+    assert "--slug measuring-register" in stdout
+    assert "older than 0.21.0" not in stdout
+
+
 def test_payload_carries_the_slug_under_ghosts_own_field_names():
-    """--from-json is the only route that sets a post's slug. It takes Ghost's
+    """--from-json sets a post's slug on ghst older than 0.21.0. It takes Ghost's
     API field names rather than the CLI's flag names, so `excerpt` becomes
     `custom_excerpt` and tags become objects."""
     payload = payload_for(parse_front_matter(split_front_matter(FRONT_MATTER)[0]))
@@ -304,6 +350,10 @@ def _rel(patch=0, minor=0, major=0) -> str:
     than re-verify the traps -- exactly backwards.
     """
     a, b, c = preflight.parse(preflight.VERIFIED)
+    if patch < 0 and c + patch < 0:
+        # An x.y.0 pin has no older patch; the release before it is the
+        # previous minor. Without this, patch=-1 on 0.21.0 built "0.21.-1".
+        return f"{a}.{b - 1}.99" if b else f"{a - 1}.99.99"
     return f"{a + major}.{b + minor if not major else 0}.{c + patch if not (minor or major) else 0}"
 
 

@@ -19,11 +19,12 @@ be. So `verify_post.py` compares the whole document in both directions.
 
 ## What it does
 
-- **Strips front matter before upload.** `--markdown-file` sends bytes verbatim and Ghost has
-  no front-matter concept, so a leading `---` block becomes prose. `prepare_post.py` removes
-  it and prints the `ghst` flags it implies (`--title`, `--excerpt`, `--tags`). A post's
-  slug has no flag on `post create`, so `--payload` writes the `--from-json` payload that
-  carries it; pages take `--slug` directly via `--target page`.
+- **Strips front matter before upload.** Ghost has no front-matter concept. Before ghst
+  0.21.0 a leading `---` block became prose; since 0.21.0 `ghst` drops it but applies none of
+  its fields. `prepare_post.py` removes it and prints the `ghst` flags it implies (`--title`,
+  `--slug`, `--excerpt`, `--tags`). `post create --slug` needs ghst 0.21.0; it reads
+  `ghst --version`, and on an older build drops `--slug` and writes the `--from-json` payload
+  that carries a post's slug instead.
 - **Strips the drafting scaffolding too**, which is not front matter and was the reason a
   duplicated title and an internal author note reached a public post. One leading H1, one
   author-note line, and a rule under either â€” only at the very top, every removal printed to
@@ -37,7 +38,7 @@ be. So `verify_post.py` compares the whole document in both directions.
   blind to it.
 - **Works on pages as well as posts.** A Ghost page holds the same Lexical document, so the
   same read-rewrite-push loop applies with `page` in place of `post` and `.pages[0]` in place
-  of `.posts[0]`. Pages take `--slug` on create; posts do not.
+  of `.posts[0]`. Both take `--slug` on create (posts since ghst 0.21.0).
 - **Builds the two cards markdown can't express.** Ghost already makes image, quote, code,
   table and horizontal-rule cards from markdown. It never makes a **gallery** (consecutive
   images stay separate cards; the limit is nine, three to a row) or an **embed** from a bare
@@ -143,7 +144,7 @@ The scripts are **standard library only**, Python 3.12+, and never call Ghost â€
 files and compare them. The exception is `preflight.py`, which runs `ghst --version` locally
 and still touches no network.
 
-> **`ghst` is beta.** Behaviour here was verified against **0.19.1**. Several of the traps
+> **`ghst` is beta.** Behaviour here was verified against **0.21.0**. Several of the traps
 > above are undocumented behaviours rather than promises, so re-check them after an upgrade.
 >
 > That pin is enforced rather than merely written down:

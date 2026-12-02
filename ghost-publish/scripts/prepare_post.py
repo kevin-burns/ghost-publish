@@ -30,6 +30,8 @@ import shlex
 import sys
 from pathlib import Path
 
+from preflight import parse, read_version
+
 FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*\n", re.S)
 
 # Keys that map onto a ghst flag. Anything else in the front matter is
@@ -42,13 +44,15 @@ FLAG_FOR_KEY = {
     "tags": "--tags",
 }
 
-# `slug` is the exception, and the asymmetry is ghst's rather than a choice
-# here. Measured on 0.16.6: `page create` takes `--slug <slug>` and sets it,
-# while `post create` has no such option at all and rejects it outright with
-# `error: unknown option '--slug'`. `post update --slug` exists but is a
-# LOOKUP -- it selects a post, it does not rename one. So a post's slug is
-# reachable only through `--from-json`, which is what --payload writes.
-SLUG_FLAG_TARGETS = frozenset({"page"})
+# `slug` was the exception until ghst 0.21.0. Measured on 0.16.6 through
+# 0.19.1: `page create` took `--slug <slug>`, while `post create` rejected it
+# with `error: unknown option '--slug'`. 0.21.0 added it to `post create`
+# (TryGhost/ghst#389), verified 2026-12-02 on a throwaway draft. `post update
+# --slug` is still a LOOKUP -- it selects a post, it does not rename one.
+# --payload stays as the route for older builds, and main() takes it on its
+# own when `ghst --version` says the build is older (see slug_route).
+SLUG_FLAG_TARGETS = frozenset({"page", "post"})
+POST_SLUG_FLAG_SINCE = (0, 21, 0)
 
 
 def split_front_matter(text: str) -> tuple[str, str]:
@@ -168,18 +172,33 @@ def parse_front_matter(block: str) -> dict:
     return out
 
 
-def ghst_flags(meta: dict, target: str = "post") -> list[str]:
+def slug_route(target: str, version: tuple[int, int, int] | None) -> str:
+    """How a slug reaches Ghost on this build: "flag", "payload" or "unknown".
+
+    Only `post create` changed (--slug arrived in 0.21.0); `page create` has
+    taken --slug throughout. "unknown" means the version could not be read,
+    so the caller cannot know which route works and must say so.
+    """
+    if target != "post":
+        return "flag"
+    if version is None:
+        return "unknown"
+    return "flag" if version >= POST_SLUG_FLAG_SINCE else "payload"
+
+
+def ghst_flags(meta: dict, target: str = "post", route: str = "flag") -> list[str]:
     """Front-matter keys rendered as ghst flags, in a stable order.
 
-    `target` decides whether slug is among them -- see SLUG_FLAG_TARGETS.
-    Emitting `--slug` for a post would hand the caller a flag the CLI
-    refuses, which is worse than omitting it and saying why.
+    `target` decides whether slug is among them -- see SLUG_FLAG_TARGETS --
+    and so does `route`: on "payload" (a ghst older than 0.21.0, which
+    rejects `post create --slug` with `unknown option`) the slug is left out
+    and travels in the --from-json payload instead.
     """
     flags: list[str] = []
     for key, flag in FLAG_FOR_KEY.items():
         if key not in meta:
             continue
-        if key == "slug" and target not in SLUG_FLAG_TARGETS:
+        if key == "slug" and (target not in SLUG_FLAG_TARGETS or route == "payload"):
             continue
         value = meta[key]
         flags += [flag, ",".join(value) if isinstance(value, list) else value]
@@ -187,8 +206,8 @@ def ghst_flags(meta: dict, target: str = "post") -> list[str]:
 
 
 def payload_for(meta: dict) -> dict:
-    """The `--from-json` payload for a post, which is the only route that
-    sets a slug on one.
+    """The `--from-json` payload for a post: the route that sets a post's
+    slug on ghst older than 0.21.0, where `post create` has no --slug.
 
     Field names here are Ghost's own, not the CLI's flag names: the excerpt
     is `custom_excerpt`, and tags are objects rather than a comma-separated
@@ -216,8 +235,11 @@ def main() -> int:
     parser.add_argument("--target", choices=("post", "page"), default="post",
                         help="post (default) or page; decides whether slug is a flag")
     parser.add_argument("--payload",
-                        help="write a --from-json payload here; the only route "
-                             "that sets a slug on a post")
+                        help="write a --from-json payload here; sets a post's slug "
+                             "on ghst older than 0.21.0")
+    parser.add_argument("--ghst-version", metavar="X.Y.Z",
+                        help="skip `ghst --version` and use this version to choose "
+                             "how a post's slug is sent (ghst on another machine)")
     parser.add_argument("--keep-scaffolding", action="store_true",
                         help="keep a leading H1 and author note instead of removing "
                              "them; use when the H1 is genuinely part of the post")
@@ -258,19 +280,35 @@ def main() -> int:
           if front else
           f"body -> {args.out}  ({len(body.split())} words, no front matter found)")
 
-    if flags := ghst_flags(meta, args.target):
+    # Only a post's slug depends on the build, so only then ask ghst.
+    route = "flag"
+    if args.target == "post" and "slug" in meta:
+        raw, err = ("", None) if args.ghst_version else read_version()
+        route = slug_route(args.target, parse(args.ghst_version or raw) if not err else None)
+        if route == "payload" and not args.payload:
+            # An older ghst rejects `post create --slug`; write the payload that
+            # still sets it, beside the body, rather than hand back a failing flag.
+            args.payload = str(Path(args.out).with_suffix(".payload.json"))
+            Path(args.payload).write_text(
+                json.dumps(payload_for(meta), indent=2) + "\n", encoding="utf-8")
+            print(f"payload -> {args.payload}  (ghst older than 0.21.0: slug goes here)")
+
+    if flags := ghst_flags(meta, args.target, route):
         print(f"\nghst flags implied by the front matter ({args.target}):")
         print("  " + " ".join(shlex.quote(f) for f in flags))
 
-    # A slug on a post is not in those flags and must not be silently dropped.
-    if args.target == "post" and "slug" in meta:
-        if args.payload:
-            print(f"\nslug -> {args.payload}. `post create` has no --slug flag, so pass:"
-                  f"\n  ghst post create --from-json {args.payload} --markdown-file {args.out}")
-        else:
-            print("\nnote: `ghst post create` has no --slug flag, so the front matter's slug"
-                  "\n      is NOT in the flags above. Re-run with --payload PATH and pass it"
-                  "\n      as `ghst post create --from-json PATH`, or the slug is lost.")
+    if route == "payload":
+        print("\nnote: this ghst is older than 0.21.0, so `post create` has no --slug."
+              "\n      The slug was left out of the flags above. Create the post with:"
+              f"\n      ghst post create --from-json {shlex.quote(args.payload)}"
+              f" --markdown-file {shlex.quote(args.out)}"
+              "\n      or upgrade: npm i -g @tryghost/ghst")
+    elif route == "unknown":
+        why = err or "no version in its output"
+        print(f"\nnote: could not read the ghst version ({why})."
+              "\n      --slug on `ghst post create` needs ghst 0.21.0 or later. On an older"
+              "\n      build re-run with --payload PATH and use --from-json PATH,"
+              "\n      or pass --ghst-version X.Y.Z to decide for you.")
 
     # `status` is a Ghost state transition, not a content field -- publishing
     # is a separate, deliberate command and must not be inferred from a file.

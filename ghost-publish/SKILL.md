@@ -11,8 +11,9 @@ Drives [`ghst`](https://github.com/TryGhost/ghst), Ghost's official CLI, to get 
 file onto a Ghost blog and then **prove** that what arrived is what you sent.
 
 The proving is the point. Ghost's import is lossy in ways that are invisible from the CLI's
-own output: a successful `post update` returns a clean JSON object while YAML front matter
-sits in plain sight above the first paragraph of the published post.
+own output: a successful `post update` returns a clean JSON object whether or not the content
+arrived intact. Before ghst 0.21.0, YAML front matter sat in plain sight above the first
+paragraph of a post that the CLI had reported as updated.
 
 ## Boundary
 
@@ -55,12 +56,15 @@ setup problem the user has to resolve before this skill can do anything.
 Two things make that test fail in ways worth naming, because both look like CLI bugs:
 
 **`ghst auth login` fails behind an authenticating proxy.** Cloudflare Access, any Zero Trust
-gateway, or an SSO proxy answers the discovery request with a redirect to its login host.
-`ghst` reads that as the site's real origin and aborts with `USAGE_ERROR: Ghost Admin discovery
-resolved to '<gateway-host>' instead of '<your-host>'`. **Do not follow its advice to re-run
-with the gateway's URL** — that points the CLI at a login page, not a Ghost site. Skip `auth login`
-entirely and use environment variables, which sit third in `ghst`'s connection-resolution
-order, ahead of the config files that `auth login` would have written:
+gateway, or an SSO proxy answers the discovery request with a redirect to its login host, so
+there is no Ghost Admin API at the address you gave. Since 0.21.0
+([#388](https://github.com/TryGhost/ghst/issues/388)) `ghst` says so: *"was redirected to
+'<gateway-host>', which does not serve the Ghost Admin API … set GHOST_URL … with
+GHOST_STAFF_ACCESS_TOKEN instead of logging in"*. Before 0.21.0 it advised re-running with the
+gateway's URL, which points the CLI at a login page; **do not follow that advice on an older
+build.** Either way, skip `auth login` and use environment variables, which sit third in
+`ghst`'s connection-resolution order, ahead of the config files that `auth login` would have
+written:
 
 ```bash
 export GHOST_URL="https://ghost.example.internal"
@@ -96,9 +100,13 @@ header is the second.
 
 ## Publishing a file
 
-**Never send the source file directly.** `--markdown-file` transmits bytes verbatim, and
-Ghost has no concept of front matter — unlike Hugo or Jekyll, a leading `---` block renders as
-body text. Strip it first, and pass what it contained as real Ghost fields:
+**Never send the source file directly.** Ghost has no concept of front matter. Before ghst
+0.21.0, `--markdown-file` transmitted bytes verbatim, so a leading `---` block rendered as body
+text (a horizontal rule and an H2). Since 0.21.0
+([#387](https://github.com/TryGhost/ghst/issues/387)) `ghst` drops the block, on create and on
+update, **but it does not apply what was in it**. Measured on 0.21.0: a front-matter `title`,
+`slug` and `tags` all went unused. So strip it here and pass what it contained as real Ghost
+fields:
 
 ```bash
 uv run ~/.claude/skills/ghost-publish/scripts/prepare_post.py post.md --out /tmp/body.md
@@ -121,25 +129,31 @@ shape is reported and **kept**, because eating a legitimate epigraph is the wors
 Then create or update:
 
 ```bash
-# new post -- note there is NO --slug on `post create`
-ghst post create --title "..." --markdown-file /tmp/body.md \
+# new post (--slug on `post create` needs ghst 0.21.0 or later)
+ghst post create --title "..." --slug my-post --markdown-file /tmp/body.md \
   --tags "Writing,Python" --json --jq '.posts[0].id'
 
 # existing post
 ghst post update <post-id> --markdown-file /tmp/body.md --tags "Writing,Python" --json
 ```
 
-**A post's slug is not settable by flag.** `post create` has no `--slug`, and `post update
---slug` is a *lookup* that selects a post rather than renaming one. The only route is a JSON
-payload, which `prepare_post.py --payload` writes for you:
+**A post's slug is a flag on `post create` since 0.21.0**
+([#389](https://github.com/TryGhost/ghst/issues/389)); `prepare_post.py` now renders it among
+the flags. `post update --slug` is still a *lookup* that selects a post rather than renaming one.
+On an older `ghst`, `post create` rejects `--slug` with `unknown option`, and the only route is
+a JSON payload. **`prepare_post.py` checks for this itself:** when the post has a slug it runs
+`ghst --version`, and on a build older than 0.21.0 it leaves `--slug` out of the flags, writes
+`<body>.payload.json` beside the body and prints the `--from-json` command to run. If the version
+cannot be read (ghst missing, or on another machine) it says so and keeps `--slug`; pass
+`--ghst-version X.Y.Z` to decide. Writing the payload explicitly still works:
 
 ```bash
 uv run scripts/prepare_post.py post.md --out /tmp/body.md --payload /tmp/post.json
 ghst post create --from-json /tmp/post.json --markdown-file /tmp/body.md --json
 ```
 
-Pages are the exception and take the flag directly — `page create --slug my-page` sets it. Pass
-`--target page` to `prepare_post.py` and it renders `--slug` among the flags. Verified on 0.18.2 and 0.19.1.
+Pages have always taken the flag: `page create --slug my-page` sets it. Pass `--target page`
+to `prepare_post.py` for a page. Post slug by flag verified on 0.21.0; page slug on 0.18.2 and 0.19.1.
 
 `--tags` replaces the tag set rather than adding to it, so pass the full list every time.
 Slug, excerpt and feature image survive an update untouched — but verify rather than trust,
@@ -148,7 +162,7 @@ because that is a behaviour, not a guarantee.
 ### Updating a post that is already live
 
 Measured on 0.16.6, 2026-08-19, against a published post rather than a draft, and **not
-re-measured on 0.18.2 or 0.19.1**, which were tested on drafts only. All of these are behaviours rather
+re-measured on 0.18.2, 0.19.1 or 0.21.0**, which were tested on drafts only. All of these are behaviours rather
 than promises, so re-check them after an upgrade:
 
 | what | what happened |
@@ -241,9 +255,9 @@ getting it wrong yields `null`, which reads as an empty document rather than as 
 `prepare_post.py --target page`, `verify_post.py` and `enrich_cards.py` all take the document
 itself and neither know nor care which kind it came from.
 
-**The one real asymmetry is slug, and it favours pages.** `page create --slug` sets the slug.
-`post create` has no such option, so a post's slug has to go through `--from-json` as described
-under [Publishing a file](#publishing-a-file). Verified on 0.18.2 and 0.19.1.
+**Slug used to be the one asymmetry.** `page create --slug` has always set the slug. `post
+create` gained `--slug` in 0.21.0; on older builds a post's slug has to go through `--from-json`
+as described under [Publishing a file](#publishing-a-file).
 
 ## Social and SEO fields, and the three names each one has
 
@@ -411,7 +425,7 @@ Wraps [`ghst`](https://github.com/TryGhost/ghst) (TryGhost, MIT), installed sepa
 from your own environment.
 
 **`ghst` is beta** (README title, first released February 2026). Its behaviour has been
-verified against **0.19.1** (2026-11-20, throwaway draft) — re-check the traps above after an upgrade, since several of them
+verified against **0.21.0** (2026-12-02, throwaway draft) — re-check the traps above after an upgrade, since several of them
 are undocumented behaviours rather than promises.
 
 The scripts under `scripts/` are standard library only and need **Python 3.12+**. They read

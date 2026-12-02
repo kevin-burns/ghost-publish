@@ -11,10 +11,12 @@ itself as an authorization failure rather than a version problem.
 Several of the behaviours this skill depends on are UNDOCUMENTED, so they are not covered by
 anyone's semver promise:
 
-  1. `--markdown-file` sends YAML front matter into the post as visible text
+  1. `--markdown-file` drops YAML front matter but applies none of its fields (since 0.21.0;
+     before that it sent the block into the post as visible text)
   2. `post update` converts markdown to Lexical, so the source is not recoverable afterwards
-  3. `post get` returns no `html` field
+  3. `post get` returns no `html` field unless asked with --formats html
   4. `auth login` fails behind an authenticating proxy
+  5. `post create --slug` exists (since 0.21.0) and `post update --slug` is a lookup
 
 A patch release can change any of those without it being a breaking change to anyone but us.
 
@@ -45,13 +47,14 @@ import sys
 # THE VERSION THE TRAPS WERE VERIFIED AGAINST. Bump it only after actually re-running the
 # four behaviours above against the new release -- not after reading its changelog. The
 # changelog will not mention them, because to Ghost they are not features.
-VERIFIED = "0.19.1"
+VERIFIED = "0.21.0"
 
 TRAPS = (
-    "--markdown-file sending YAML front matter into the post body",
+    "--markdown-file dropping YAML front matter without applying its fields (0.21.0; leaked into the body before)",
     "post update converting markdown to Lexical (source not recoverable)",
     "post get returning no html field unless --formats html",
-    "auth login behind an authenticating proxy",
+    "auth login behind an authenticating proxy (still fails; error names GHOST_URL since 0.21.0)",
+    "post create accepting --slug (added in 0.21.0; update --slug is still a lookup)",
 )
 
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
