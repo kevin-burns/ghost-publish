@@ -47,7 +47,7 @@ import sys
 # THE VERSION THE TRAPS WERE VERIFIED AGAINST. Bump it only after actually re-running the
 # four behaviours above against the new release -- not after reading its changelog. The
 # changelog will not mention them, because to Ghost they are not features.
-VERIFIED = "0.21.0"
+VERIFIED = "0.22.0"
 
 TRAPS = (
     "--markdown-file dropping YAML front matter without applying its fields (0.21.0; leaked into the body before)",

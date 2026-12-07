@@ -153,7 +153,7 @@ ghst post create --from-json /tmp/post.json --markdown-file /tmp/body.md --json
 ```
 
 Pages have always taken the flag: `page create --slug my-page` sets it. Pass `--target page`
-to `prepare_post.py` for a page. Post slug by flag verified on 0.21.0; page slug on 0.18.2 and 0.19.1.
+to `prepare_post.py` for a page. Post slug by flag verified on 0.21.0 and 0.22.0; page slug on 0.18.2 and 0.19.1.
 
 `--tags` replaces the tag set rather than adding to it, so pass the full list every time.
 Slug, excerpt and feature image survive an update untouched — but verify rather than trust,
@@ -188,7 +188,7 @@ image fields on post create and update, so this is no longer a gap between the t
 drives the CLI throughout because its checks are written against the CLI's output.
 
 **`image upload --json` nests the URL twice, and the obvious path returns `null`.** Measured on
-0.16.6, 2026-08-20, and unchanged on 0.19.1 (2026-11-20, where `post update --feature-image`
+0.16.6, 2026-08-20, and unchanged on 0.19.1 and 0.22.0 (2026-11-20 and 12-07, where `post update --feature-image`
 with the returned URL set it on a draft). The payload is `{"images":[{"images":[{"url":…,"ref":null}]}]}`, so:
 
 ```bash
@@ -425,7 +425,7 @@ Wraps [`ghst`](https://github.com/TryGhost/ghst) (TryGhost, MIT), installed sepa
 from your own environment.
 
 **`ghst` is beta** (README title, first released February 2026). Its behaviour has been
-verified against **0.21.0** (2026-12-02, throwaway draft) — re-check the traps above after an upgrade, since several of them
+verified against **0.22.0** (2026-12-07, throwaway draft; 0.21.0 on 2026-12-02) — re-check the traps above after an upgrade, since several of them
 are undocumented behaviours rather than promises.
 
 The scripts under `scripts/` are standard library only and need **Python 3.12+**. They read
